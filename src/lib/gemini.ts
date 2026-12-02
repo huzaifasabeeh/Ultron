@@ -1,6 +1,258 @@
 import "server-only";
-import { GoogleGenAI, Type, type FunctionDeclaration } from "@google/genai";
-import { getGeminiConfig } from "./env";
+import {
+  GoogleGenAI,
+  Type,
+  type FunctionDeclaration,
+  type GenerateContentParameters,
+  type GenerateContentResponse,
+} from "@google/genai";
+import { DEFAULT_GEMINI_MODEL, getGeminiConfig } from "./env";
+
+export interface ParsedGeminiError {
+  message: string;
+  status?: number;
+  code?: string;
+  isModelNotFound: boolean;
+}
+
+/** Error wrapper with normalized message and mapped HTTP status code. */
+export class GeminiRequestError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status = 500, code?: string) {
+    super(message);
+    this.name = "GeminiRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function extractErrorFields(obj: Record<string, unknown>): {
+  message?: string;
+  status?: number;
+  code?: string;
+} {
+  const nested =
+    obj.error && typeof obj.error === "object"
+      ? (obj.error as Record<string, unknown>)
+      : obj;
+
+  const message =
+    typeof nested.message === "string"
+      ? nested.message
+      : typeof obj.message === "string"
+        ? obj.message
+        : undefined;
+
+  const status =
+    typeof nested.code === "number"
+      ? nested.code
+      : typeof nested.status === "number"
+        ? nested.status
+        : typeof obj.status === "number"
+          ? obj.status
+          : typeof obj.code === "number"
+            ? obj.code
+            : undefined;
+
+  const code =
+    typeof nested.status === "string"
+      ? nested.status
+      : typeof obj.code === "string"
+        ? obj.code
+        : undefined;
+
+  return { message, status, code };
+}
+
+function isModelRetiredError(
+  message: string,
+  status?: number,
+  code?: string
+): boolean {
+  if (status === 404 || code === "NOT_FOUND") {
+    return true;
+  }
+  return (
+    /(?:\bmodels\/[^\s]+|\bmodel\b)/i.test(message) &&
+    /(?:no longer available|not found|not supported|deprecated|retired)/i.test(
+      message
+    )
+  );
+}
+
+/**
+ * Parses errors thrown by `@google/genai` (including JSON-encoded `ApiError.message`)
+ * or raw `{ error: { code, message, status } }` payloads into a clean summary.
+ */
+export function parseGeminiError(err: unknown): ParsedGeminiError {
+  if (err instanceof GeminiRequestError) {
+    return {
+      message: err.message,
+      status: err.status,
+      code: err.code,
+      isModelNotFound: isModelRetiredError(err.message, err.status, err.code),
+    };
+  }
+
+  let status: number | undefined;
+  let code: string | undefined;
+  let rawMessage = "";
+
+  if (err instanceof Error) {
+    rawMessage = err.message;
+    const extra = err as unknown as Record<string, unknown>;
+    if (typeof extra.status === "number") status = extra.status;
+    if (typeof extra.code === "string") code = extra.code;
+    if (typeof extra.code === "number" && status === undefined) {
+      status = extra.code;
+    }
+  } else if (typeof err === "string") {
+    rawMessage = err;
+  } else if (err && typeof err === "object") {
+    const fields = extractErrorFields(err as Record<string, unknown>);
+    if (fields.status !== undefined) status = fields.status;
+    if (fields.code !== undefined) code = fields.code;
+    rawMessage = fields.message ?? JSON.stringify(err);
+  } else {
+    rawMessage = String(err ?? "");
+  }
+
+  let cleanMessage = rawMessage.trim();
+  if (cleanMessage.startsWith("{")) {
+    try {
+      const parsedJson = JSON.parse(cleanMessage) as unknown;
+      if (parsedJson && typeof parsedJson === "object") {
+        const fields = extractErrorFields(
+          parsedJson as Record<string, unknown>
+        );
+        if (fields.message?.trim()) cleanMessage = fields.message.trim();
+        if (fields.status !== undefined) status = fields.status;
+        if (fields.code !== undefined) code = fields.code;
+      }
+    } catch {
+      // Preserve non-JSON message as-is
+    }
+  }
+
+  if (!cleanMessage) {
+    cleanMessage = "Gemini request failed.";
+  }
+
+  return {
+    message: cleanMessage,
+    status,
+    code,
+    isModelNotFound: isModelRetiredError(cleanMessage, status, code),
+  };
+}
+
+/** Formats any Gemini error into a concise human-readable message. */
+export function formatGeminiErrorMessage(err: unknown): string {
+  return parseGeminiError(err).message;
+}
+
+/** Maps a Gemini error into an HTTP status and clean JSON error payload. */
+export function toGeminiErrorResponse(err: unknown): {
+  error: string;
+  status: number;
+} {
+  const parsed = parseGeminiError(err);
+  let httpStatus = 500;
+  if (parsed.status === 503 || parsed.code === "MISSING_GEMINI_ENV") {
+    httpStatus = 503;
+  } else if (parsed.status === 429) {
+    httpStatus = 429;
+  } else if (
+    parsed.status !== undefined &&
+    parsed.status >= 400 &&
+    parsed.status < 600
+  ) {
+    httpStatus = 502;
+  }
+  return {
+    error: parsed.message,
+    status: httpStatus,
+  };
+}
+
+function assertValidGeminiResponse(
+  response: GenerateContentResponse
+): GenerateContentResponse {
+  const maybeErrorObj = response as unknown as { error?: unknown };
+  if (
+    maybeErrorObj &&
+    typeof maybeErrorObj === "object" &&
+    maybeErrorObj.error
+  ) {
+    throw maybeErrorObj.error;
+  }
+  return response;
+}
+
+/**
+ * Calls `ai.models.generateContent`, automatically falling back once to
+ * `DEFAULT_GEMINI_MODEL` ("gemini-3.8-flash") if a custom model returns a
+ * 404 / retired-model error, and throwing clean `GeminiRequestError` messages.
+ */
+export async function generateGeminiContent(
+  ai: GoogleGenAI,
+  params: GenerateContentParameters
+): Promise<GenerateContentResponse> {
+  const isAlreadyDefault =
+    params.model === DEFAULT_GEMINI_MODEL ||
+    params.model === `models/${DEFAULT_GEMINI_MODEL}`;
+
+  try {
+    const response = await ai.models.generateContent(params);
+    return assertValidGeminiResponse(response);
+  } catch (err) {
+    const parsed = parseGeminiError(err);
+    if (parsed.isModelNotFound && !isAlreadyDefault) {
+      try {
+        const fallbackResponse = await ai.models.generateContent({
+          ...params,
+          model: DEFAULT_GEMINI_MODEL,
+        });
+        return assertValidGeminiResponse(fallbackResponse);
+      } catch (fallbackErr) {
+        const fallbackParsed = parseGeminiError(fallbackErr);
+        const mapped = toGeminiErrorResponse(fallbackErr);
+        throw new GeminiRequestError(
+          fallbackParsed.message,
+          mapped.status,
+          fallbackParsed.code
+        );
+      }
+    }
+
+    const mapped = toGeminiErrorResponse(err);
+    throw new GeminiRequestError(parsed.message, mapped.status, parsed.code);
+  }
+}
+
+/**
+ * Extracts and parses the first JSON object from a Gemini response string,
+ * falling back cleanly if the text contains markdown wrappers or invalid JSON.
+ */
+export function parseGeminiJson<T>(
+  text: string | undefined,
+  fallback: T,
+  onInvalidJson?: (rawText: string) => T
+): T {
+  const rawText = text?.trim() ?? "";
+  if (!rawText) return fallback;
+  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      return JSON.parse(jsonMatch[0]) as T;
+    } catch {
+      return onInvalidJson ? onInvalidJson(rawText) : fallback;
+    }
+  }
+  return onInvalidJson ? onInvalidJson(rawText) : fallback;
+}
 
 export function createGeminiClient(): {
   ai: GoogleGenAI;
@@ -8,8 +260,10 @@ export function createGeminiClient(): {
 } {
   const { apiKey, model } = getGeminiConfig();
   if (!apiKey) {
-    throw new Error(
-      "GEMINI_API_KEY is not configured. Add it to .env.local or Vercel Environment Variables."
+    throw new GeminiRequestError(
+      "GEMINI_API_KEY is not configured. Add it to .env.local or Vercel Environment Variables.",
+      503,
+      "MISSING_GEMINI_ENV"
     );
   }
   return {

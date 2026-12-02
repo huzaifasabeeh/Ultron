@@ -5,7 +5,7 @@ import { ServiceWorkerRegistrar } from "@/components/ServiceWorkerRegistrar";
 export const metadata: Metadata = {
   title: "ULTRON // Personal Voice AI",
   description:
-    "Futuristic personal voice AI assistant powered by Gemini 2.5 Flash, ElevenLabs streaming speech, Memory Vault, and Google telemetry.",
+    "Futuristic personal voice AI assistant powered by Gemini 3.8 Flash, ElevenLabs streaming speech, Memory Vault, and Google telemetry.",
   applicationName: "ULTRON",
   manifest: "/manifest.webmanifest",
   appleWebApp: {

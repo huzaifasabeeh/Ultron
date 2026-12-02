@@ -7,6 +7,10 @@ import {
   GET_YOUTUBE_OVERVIEW_TOOL,
   SAVE_MEMORIES_TOOL,
   createGeminiClient,
+  formatGeminiErrorMessage,
+  generateGeminiContent,
+  parseGeminiJson,
+  toGeminiErrorResponse,
 } from "@/lib/gemini";
 import {
   createGoogleCalendarEvent,
@@ -60,12 +64,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = (await request.json()) as {
+    let body: {
       message?: string;
       history?: Array<{ role: "user" | "assistant"; content: string }>;
       timeZone?: string;
       clientMemories?: MemoryItem[];
     };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
 
     const message = body.message?.trim();
     if (!message) {
@@ -148,7 +160,7 @@ export async function POST(request: NextRequest) {
       | { ideas: YouTubeIdeaSuggestion[]; replies: YouTubeReplyDraft[] }
       | undefined;
 
-    let response = await ai.models.generateContent({
+    let response = await generateGeminiContent(ai, {
       model,
       contents,
       config: {
@@ -269,7 +281,7 @@ export async function POST(request: NextRequest) {
             } else {
               const yt = await fetchYouTubeDashboard(googleSession.accessToken);
               if (yt.channel && args.includeDraftIdeas) {
-                const draftPrompt = await ai.models.generateContent({
+                const draftPrompt = await generateGeminiContent(ai, {
                   model,
                   contents: `Channel "${yt.channel.title}" (${yt.channel.subscriberCount} subs).
 Latest videos: ${yt.videos
@@ -327,12 +339,10 @@ Return 3 video ideas/titles and up to 3 concise draft replies for approval.`,
                     },
                   },
                 });
-                const parsedDrafts = JSON.parse(
-                  draftPrompt.text || '{"ideas":[],"replies":[]}'
-                ) as {
+                const parsedDrafts = parseGeminiJson<{
                   ideas?: YouTubeIdeaSuggestion[];
                   replies?: YouTubeReplyDraft[];
-                };
+                }>(draftPrompt.text, { ideas: [], replies: [] });
                 youtubeDrafts = {
                   ideas: parsedDrafts.ideas ?? [],
                   replies: parsedDrafts.replies ?? [],
@@ -348,7 +358,7 @@ Return 3 video ideas/titles and up to 3 concise draft replies for approval.`,
             }
           }
         } catch (toolErr) {
-          resultPayload = { error: (toolErr as Error).message };
+          resultPayload = { error: formatGeminiErrorMessage(toolErr) };
         }
 
         responseParts.push({
@@ -365,7 +375,7 @@ Return 3 video ideas/titles and up to 3 concise draft replies for approval.`,
         parts: responseParts,
       });
 
-      response = await ai.models.generateContent({
+      response = await generateGeminiContent(ai, {
         model,
         contents,
         config: {
@@ -392,9 +402,7 @@ Return 3 video ideas/titles and up to 3 concise draft replies for approval.`,
       youtubeDrafts,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message },
-      { status: 500 }
-    );
+    const { error, status } = toGeminiErrorResponse(err);
+    return NextResponse.json({ error }, { status });
   }
 }

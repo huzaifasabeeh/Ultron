@@ -18,7 +18,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = (await request.json()) as { text?: string };
+    let body: { text?: string };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
     const cleanText = sanitizeForSpeech(body.text ?? "").slice(0, 2400);
 
     if (!cleanText) {

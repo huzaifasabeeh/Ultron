@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Type } from "@google/genai";
 import { getGeminiConfig } from "@/lib/env";
-import { createGeminiClient } from "@/lib/gemini";
+import {
+  createGeminiClient,
+  generateGeminiContent,
+  parseGeminiJson,
+  toGeminiErrorResponse,
+} from "@/lib/gemini";
 import { selectRelevantMemories } from "@/lib/memory-relevance";
 import {
   listServerMemories,
@@ -26,12 +31,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = (await request.json()) as {
+    let body: {
       transcript?: string;
       title?: string;
       timeZone?: string;
       clientMemories?: MemoryItem[];
     };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
 
     const transcript = body.transcript?.trim();
     if (!transcript || transcript.length < 10) {
@@ -49,7 +62,7 @@ export async function POST(request: NextRequest) {
     const contextMemories = selectRelevantMemories(transcript, baseMemories, 8);
 
     const { ai, model } = createGeminiClient();
-    const response = await ai.models.generateContent({
+    const response = await generateGeminiContent(ai, {
       model,
       contents: `You are ULTRON summarizing a live meeting/call for Boss.
 Optional User-Supplied Title: ${body.title?.trim() || "(auto-generate concise title)"}
@@ -104,14 +117,14 @@ Produce a razor-sharp executive summary, key decisions, concrete action items (w
       },
     });
 
-    const parsed = JSON.parse(response.text || "{}") as {
+    const parsed = parseGeminiJson<{
       title?: string;
       executiveSummary?: string;
       keyDecisions?: string[];
       actionItems?: Array<{ task: string; owner?: string; due?: string }>;
       participants?: string[];
       spokenSummary?: string;
-    };
+    }>(response.text, {}, (rawText) => ({ executiveSummary: rawText }));
 
     const finalTitle = parsed.title?.trim() || body.title?.trim() || "Meeting Debrief";
     const summary = parsed.executiveSummary?.trim() || "Summary captured.";
@@ -161,9 +174,7 @@ Produce a razor-sharp executive summary, key decisions, concrete action items (w
       memoriesSaved: saved.addedOrUpdated,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message },
-      { status: 500 }
-    );
+    const { error, status } = toGeminiErrorResponse(err);
+    return NextResponse.json({ error }, { status });
   }
 }

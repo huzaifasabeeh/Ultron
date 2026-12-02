@@ -34,7 +34,7 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as {
+    let body: {
       category?: string;
       title?: string;
       content?: string;
@@ -42,6 +42,14 @@ export async function POST(request: NextRequest) {
       tags?: string[];
       source?: MemorySource;
     };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
 
     if (!body.title?.trim() || !body.content?.trim()) {
       return NextResponse.json(
@@ -76,7 +84,7 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const body = (await request.json()) as {
+    let body: {
       id?: string;
       category?: MemoryCategory;
       title?: string;
@@ -84,6 +92,14 @@ export async function PATCH(request: NextRequest) {
       importance?: number;
       tags?: string[];
     };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
 
     if (!body.id) {
       return NextResponse.json(

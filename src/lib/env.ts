@@ -1,5 +1,14 @@
 import "server-only";
 
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+
+const DEPRECATED_GEMINI_MODELS = new Set([
+  "gemini-2.5-flash",
+  "models/gemini-2.5-flash",
+  "gemini-2.5-flash-latest",
+  "models/gemini-2.5-flash-latest",
+]);
+
 function readEnv(name: string): string | undefined {
   const val = process.env[name]?.trim();
   if (!val) return undefined;
@@ -7,9 +16,22 @@ function readEnv(name: string): string | undefined {
   return val;
 }
 
+/**
+ * Normalizes Gemini model IDs, automatically upgrading deprecated
+ * `gemini-2.5-flash` overrides to `DEFAULT_GEMINI_MODEL` ("gemini-3.8-flash").
+ */
+export function normalizeGeminiModel(rawModel?: string): string {
+  const trimmed = rawModel?.trim();
+  if (!trimmed) return DEFAULT_GEMINI_MODEL;
+  if (DEPRECATED_GEMINI_MODELS.has(trimmed.toLowerCase())) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return trimmed;
+}
+
 export function getGeminiConfig() {
   const apiKey = readEnv("GEMINI_API_KEY");
-  const model = readEnv("GEMINI_MODEL") ?? "gemini-2.5-flash";
+  const model = normalizeGeminiModel(readEnv("GEMINI_MODEL"));
   return { apiKey, model };
 }
 

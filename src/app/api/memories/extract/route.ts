@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Type } from "@google/genai";
-import { createGeminiClient } from "@/lib/gemini";
+import {
+  createGeminiClient,
+  formatGeminiErrorMessage,
+  generateGeminiContent,
+  parseGeminiJson,
+} from "@/lib/gemini";
 import { getGeminiConfig } from "@/lib/env";
 import {
   listServerMemories,
@@ -27,11 +32,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ memoriesSaved: [], skipped: true });
     }
 
-    const body = (await request.json()) as {
+    let body: {
       userMessage?: string;
       assistantReply?: string;
       existingMemories?: MemoryItem[];
     };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request body.", memoriesSaved: [] },
+        { status: 400 }
+      );
+    }
 
     const userMessage = body.userMessage?.trim();
     if (!userMessage || userMessage.length < 4) {
@@ -50,7 +63,7 @@ export async function POST(request: NextRequest) {
       .join("\n");
 
     const { ai, model } = createGeminiClient();
-    const response = await ai.models.generateContent({
+    const response = await generateGeminiContent(ai, {
       model,
       contents: `Extract any NEW or UPDATED durable personal facts about the user ("Boss") from this exchange.
 Only extract concrete, lasting facts in these categories: profile (name, job, city), goal, preference, person (name + relationship/context), task (action items/reminders), watchlist (stock tickers/indices).
@@ -90,7 +103,7 @@ ${body.assistantReply ?? ""}`,
       },
     });
 
-    const parsed = JSON.parse(response.text || '{"facts":[]}') as {
+    const parsed = parseGeminiJson<{
       facts?: Array<{
         category?: string;
         title?: string;
@@ -98,7 +111,7 @@ ${body.assistantReply ?? ""}`,
         importance?: number;
         tags?: string[];
       }>;
-    };
+    }>(response.text, { facts: [] });
 
     const drafts: MemoryDraft[] = (parsed.facts ?? [])
       .filter((f) => f.title?.trim() && f.content?.trim())
@@ -122,7 +135,10 @@ ${body.assistantReply ?? ""}`,
       mode: res.mode,
       memoriesSaved: res.addedOrUpdated,
     });
-  } catch {
-    return NextResponse.json({ memoriesSaved: [] });
+  } catch (err) {
+    return NextResponse.json({
+      memoriesSaved: [],
+      error: formatGeminiErrorMessage(err),
+    });
   }
 }

@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Type } from "@google/genai";
-import { createGeminiClient } from "@/lib/gemini";
+import { getGeminiConfig } from "@/lib/env";
+import {
+  createGeminiClient,
+  generateGeminiContent,
+  parseGeminiJson,
+  toGeminiErrorResponse,
+} from "@/lib/gemini";
 import { fetchYouTubeDashboard } from "@/lib/google-apis";
 import { getValidGoogleSession } from "@/lib/google-auth";
 import type { YouTubeIdeaSuggestion, YouTubeReplyDraft } from "@/lib/types";
@@ -17,6 +23,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const { apiKey } = getGeminiConfig();
+    if (!apiKey) {
+      return NextResponse.json(
+        {
+          error:
+            "GEMINI_API_KEY is missing. Add it to .env.local or Vercel Environment Variables.",
+          code: "MISSING_GEMINI_ENV",
+        },
+        { status: 503 }
+      );
+    }
+
     const body = (await request.json().catch(() => ({}))) as {
       nicheHint?: string;
     };
@@ -30,7 +48,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { ai, model } = createGeminiClient();
-    const response = await ai.models.generateContent({
+    const response = await generateGeminiContent(ai, {
       model,
       contents: `You are ULTRON acting as YouTube Growth Strategist for Boss's channel.
 Channel: ${dashboard.channel.title} (${dashboard.channel.subscriberCount} subs, ${dashboard.channel.viewCount} views, ${dashboard.channel.videoCount} videos).
@@ -100,12 +118,10 @@ Generate:
       },
     });
 
-    const parsed = JSON.parse(
-      response.text || '{"ideas":[],"replies":[]}'
-    ) as {
+    const parsed = parseGeminiJson<{
       ideas?: YouTubeIdeaSuggestion[];
       replies?: YouTubeReplyDraft[];
-    };
+    }>(response.text, { ideas: [], replies: [] });
 
     return NextResponse.json({
       ideas: parsed.ideas ?? [],
@@ -113,9 +129,7 @@ Generate:
       approvalRequired: true,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message },
-      { status: 500 }
-    );
+    const { error, status } = toGeminiErrorResponse(err);
+    return NextResponse.json({ error }, { status });
   }
 }

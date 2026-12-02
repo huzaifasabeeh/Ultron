@@ -1,13 +1,13 @@
 # ULTRON — Personal Voice AI Assistant
 
-Dark futuristic personal voice AI assistant built with Next.js (App Router, TypeScript), Tailwind CSS, Gemini 2.5 Flash, ElevenLabs streaming TTS, Web Speech API (English + Hinglish), Memory Vault, Meeting Mode, Morning Brief (with Google Search grounding), and Google OAuth (YouTube Data API v3 + Google Calendar API).
+Dark futuristic personal voice AI assistant built with Next.js (App Router, TypeScript), Tailwind CSS, Gemini 3.8 Flash, ElevenLabs streaming TTS, Web Speech API (English + Hinglish), Memory Vault, Meeting Mode, Morning Brief (with Google Search grounding), and Google OAuth (YouTube Data API v3 + Google Calendar API).
 
 ## Features
 
 - **Reactive Crimson Core HUD**: Animated canvas & Web Audio API core (`#ff3046` & cyan glow on OLED black) that pulses while listening and reacts to voice amplitude while speaking.
 - **Voice + Wake Word**: Tap the mic or enable `"Hey Ultron"` standby mode (Web Speech API `en-IN` for English + Hinglish).
 - **Streaming Voice Reply**: ElevenLabs TTS (`/api/tts`) streams `audio/mpeg` directly to the browser for rapid spoken responses.
-- **Brain & Personality**: Gemini `gemini-2.5-flash` with confident, concise "Boss" persona and automatic Hinglish matching.
+- **Brain & Personality**: Gemini `gemini-3.8-flash` with confident, concise "Boss" persona and automatic Hinglish matching.
 - **Memory Vault (`/memory`)**: Automatically extracts facts (name, goals, preferences, people, tasks, watchlist) from chats & meetings; view, search, edit, or delete on `/memory`. Relevant memories are selected and sent with every request.
 - **Google OAuth (`/google`)**: Read-only scopes first (`youtube.readonly`, `calendar.readonly`), with incremental write authorization only when creating calendar events or approving YouTube comment replies.
 - **Meeting Mode**: Listens on speaker during meetings/calls, compiles executive summary + key decisions + action items, and saves them to Memory.

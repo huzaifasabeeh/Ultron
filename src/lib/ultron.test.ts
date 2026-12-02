@@ -19,6 +19,21 @@ import {
 } from "./google-auth";
 import { getDayBoundsInTimeZone } from "./google-apis";
 import {
+  DEFAULT_GEMINI_MODEL,
+  getEnvDiagnostics,
+  getGeminiConfig,
+  normalizeGeminiModel,
+} from "./env";
+import {
+  GeminiRequestError,
+  formatGeminiErrorMessage,
+  generateGeminiContent,
+  parseGeminiError,
+  parseGeminiJson,
+  toGeminiErrorResponse,
+} from "./gemini";
+import type { GoogleGenAI } from "@google/genai";
+import {
   DEFAULT_WATCHLIST,
   MANDATORY_INVESTMENT_DISCLAIMER,
   type MemoryItem,
@@ -194,5 +209,214 @@ describe("Calendar timezone bounds & mandatory disclaimer", () => {
     expect(MANDATORY_INVESTMENT_DISCLAIMER).toBe(
       "General info, not investment advice"
     );
+  });
+});
+
+describe("Gemini model config & deprecated override normalization", () => {
+  it("defaults Gemini model to gemini-3.8-flash", () => {
+    expect(DEFAULT_GEMINI_MODEL).toBe("gemini-3.8-flash");
+    expect(normalizeGeminiModel()).toBe("gemini-3.8-flash");
+    expect(normalizeGeminiModel("   ")).toBe("gemini-3.8-flash");
+  });
+
+  it("upgrades deprecated gemini-2.5-flash overrides while preserving valid custom models", () => {
+    expect(normalizeGeminiModel("gemini-2.5-flash")).toBe("gemini-3.8-flash");
+    expect(normalizeGeminiModel("models/gemini-2.5-flash")).toBe(
+      "gemini-3.8-flash"
+    );
+    expect(normalizeGeminiModel("GEMINI-2.5-FLASH-LATEST")).toBe(
+      "gemini-3.8-flash"
+    );
+    expect(normalizeGeminiModel("models/gemini-2.5-flash-latest")).toBe(
+      "gemini-3.8-flash"
+    );
+    expect(normalizeGeminiModel(" gemini-3.8-pro ")).toBe("gemini-3.8-pro");
+  });
+
+  it("reads GEMINI_MODEL cleanly in getGeminiConfig and getEnvDiagnostics", () => {
+    const origModel = process.env.GEMINI_MODEL;
+    const origKey = process.env.GEMINI_API_KEY;
+    try {
+      delete process.env.GEMINI_MODEL;
+      process.env.GEMINI_API_KEY = "test-key";
+      expect(getGeminiConfig()).toEqual({
+        apiKey: "test-key",
+        model: "gemini-3.8-flash",
+      });
+      expect(getEnvDiagnostics().geminiModel).toBe("gemini-3.8-flash");
+
+      process.env.GEMINI_MODEL = "gemini-2.5-flash";
+      expect(getGeminiConfig().model).toBe("gemini-3.8-flash");
+      expect(getEnvDiagnostics().geminiModel).toBe("gemini-3.8-flash");
+
+      process.env.GEMINI_MODEL = "your_gemini_model";
+      expect(getGeminiConfig().model).toBe("gemini-3.8-flash");
+
+      process.env.GEMINI_MODEL = "gemini-3.8-pro";
+      expect(getGeminiConfig().model).toBe("gemini-3.8-pro");
+    } finally {
+      if (origModel === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = origModel;
+      if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = origKey;
+    }
+  });
+});
+
+describe("Gemini error parsing, 404 fallback, and JSON helper", () => {
+  it("extracts clean error messages and HTTP statuses from @google/genai JSON ApiErrors", () => {
+    const retiredJsonError = new Error(
+      JSON.stringify({
+        error: {
+          code: 404,
+          message:
+            "This model models/gemini-2.5-flash is no longer available to new users.",
+          status: "NOT_FOUND",
+        },
+      })
+    );
+
+    const parsed = parseGeminiError(retiredJsonError);
+    expect(parsed).toEqual({
+      message:
+        "This model models/gemini-2.5-flash is no longer available to new users.",
+      status: 404,
+      code: "NOT_FOUND",
+      isModelNotFound: true,
+    });
+    expect(formatGeminiErrorMessage(retiredJsonError)).toBe(
+      "This model models/gemini-2.5-flash is no longer available to new users."
+    );
+    expect(toGeminiErrorResponse(retiredJsonError)).toEqual({
+      error:
+        "This model models/gemini-2.5-flash is no longer available to new users.",
+      status: 502,
+    });
+
+    expect(
+      toGeminiErrorResponse({
+        error: {
+          code: 429,
+          message: "Quota exceeded.",
+          status: "RESOURCE_EXHAUSTED",
+        },
+      })
+    ).toEqual({
+      error: "Quota exceeded.",
+      status: 429,
+    });
+
+    expect(
+      toGeminiErrorResponse(
+        new GeminiRequestError("Missing API key", 503, "MISSING_GEMINI_ENV")
+      )
+    ).toEqual({
+      error: "Missing API key",
+      status: 503,
+    });
+
+    expect(toGeminiErrorResponse(new Error("Unexpected socket close"))).toEqual({
+      error: "Unexpected socket close",
+      status: 500,
+    });
+  });
+
+  it("retries once with gemini-3.8-flash when a custom model returns 404 or an error payload", async () => {
+    const generateContent = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          JSON.stringify({
+            error: {
+              code: 404,
+              message: "models/gemini-legacy is not found",
+              status: "NOT_FOUND",
+            },
+          })
+        )
+      )
+      .mockResolvedValueOnce({ text: "Recovered on 3.8 Flash" });
+
+    const fakeAi = { models: { generateContent } } as unknown as GoogleGenAI;
+    const res = await generateGeminiContent(fakeAi, {
+      model: "gemini-legacy",
+      contents: "Ping",
+    });
+
+    expect(res.text).toBe("Recovered on 3.8 Flash");
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    expect(generateContent).toHaveBeenNthCalledWith(1, {
+      model: "gemini-legacy",
+      contents: "Ping",
+    });
+    expect(generateContent).toHaveBeenNthCalledWith(2, {
+      model: "gemini-3.8-flash",
+      contents: "Ping",
+    });
+  });
+
+  it("does not retry indefinitely when gemini-3.8-flash fails and rejects error-object payloads", async () => {
+    const generateContent404 = vi.fn().mockResolvedValue({
+      error: {
+        code: 404,
+        message: "Model unavailable",
+        status: "NOT_FOUND",
+      },
+    });
+    const fakeAiDefault = {
+      models: { generateContent: generateContent404 },
+    } as unknown as GoogleGenAI;
+
+    await expect(
+      generateGeminiContent(fakeAiDefault, {
+        model: "gemini-3.8-flash",
+        contents: "Ping",
+      })
+    ).rejects.toMatchObject({
+      name: "GeminiRequestError",
+      message: "Model unavailable",
+      status: 502,
+      code: "NOT_FOUND",
+    });
+    expect(generateContent404).toHaveBeenCalledTimes(1);
+
+    const generateContent400 = vi.fn().mockResolvedValue({
+      error: {
+        code: 400,
+        message: "Invalid argument",
+        status: "INVALID_ARGUMENT",
+      },
+    });
+    await expect(
+      generateGeminiContent(
+        { models: { generateContent: generateContent400 } } as unknown as GoogleGenAI,
+        { model: "gemini-custom", contents: "Ping" }
+      )
+    ).rejects.toMatchObject({
+      name: "GeminiRequestError",
+      message: "Invalid argument",
+      status: 502,
+    });
+    expect(generateContent400).toHaveBeenCalledTimes(1);
+  });
+
+  it("parses fenced JSON cleanly and invokes fallback callbacks on invalid JSON", () => {
+    expect(
+      parseGeminiJson<{ ok: boolean }>('```json\n{"ok":true}\n```', {
+        ok: false,
+      })
+    ).toEqual({ ok: true });
+
+    expect(parseGeminiJson("   ", { ok: false })).toEqual({ ok: false });
+
+    expect(
+      parseGeminiJson("plain text summary", { summary: "" }, (raw) => ({
+        summary: raw,
+      }))
+    ).toEqual({ summary: "plain text summary" });
+
+    expect(
+      parseGeminiJson("{bad json", { summary: "fallback" })
+    ).toEqual({ summary: "fallback" });
   });
 });

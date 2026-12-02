@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "ULTRON — Personal Voice AI",
     short_name: "ULTRON",
     description:
-      "Voice AI tactical assistant with animated core, Gemini 2.5 Flash brain, ElevenLabs voice, Memory Vault, Meeting Mode, and Morning Brief.",
+      "Voice AI tactical assistant with animated core, Gemini 3.8 Flash brain, ElevenLabs voice, Memory Vault, Meeting Mode, and Morning Brief.",
     start_url: "/",
     display: "standalone",
     orientation: "portrait",

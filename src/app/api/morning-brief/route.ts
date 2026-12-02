@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGeminiConfig } from "@/lib/env";
-import { createGeminiClient } from "@/lib/gemini";
+import {
+  createGeminiClient,
+  generateGeminiContent,
+  parseGeminiJson,
+  toGeminiErrorResponse,
+} from "@/lib/gemini";
 import {
   fetchCalendarEvents,
   fetchYouTubeDashboard,
@@ -97,8 +102,8 @@ export async function POST(request: NextRequest) {
 
     const { ai, model } = createGeminiClient();
 
-    // Call Gemini 2.5 Flash with Google Search grounding for live watchlist brief
-    const searchResponse = await ai.models.generateContent({
+    // Call Gemini 3.8 Flash with Google Search grounding for live watchlist brief
+    const searchResponse = await generateGeminiContent(ai, {
       model,
       contents: `Today is ${todayStr} (${timeZone}).
 Act as ULTRON giving Boss a concise pre-market Morning Brief.
@@ -133,9 +138,7 @@ Format your response clearly as valid JSON (no markdown fences) with this exact 
       },
     });
 
-    const rawText = searchResponse.text?.trim() ?? "";
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    let parsed: {
+    const parsed = parseGeminiJson<{
       greeting?: string;
       marketSummary?: string;
       highlights?: Array<{
@@ -144,17 +147,7 @@ Format your response clearly as valid JSON (no markdown fences) with this exact 
         sentiment?: "bullish" | "bearish" | "neutral" | "mixed";
       }>;
       spokenBrief?: string;
-    } = {};
-
-    if (jsonMatch) {
-      try {
-        parsed = JSON.parse(jsonMatch[0]);
-      } catch {
-        parsed = { marketSummary: rawText };
-      }
-    } else {
-      parsed = { marketSummary: rawText };
-    }
+    }>(searchResponse.text, {}, (rawText) => ({ marketSummary: rawText }));
 
     const grounding = searchResponse.candidates?.[0]?.groundingMetadata;
     const citations: GroundingCitation[] = [];
@@ -217,9 +210,7 @@ Format your response clearly as valid JSON (no markdown fences) with this exact 
 
     return NextResponse.json(result);
   } catch (err) {
-    return NextResponse.json(
-      { error: (err as Error).message },
-      { status: 500 }
-    );
+    const { error, status } = toGeminiErrorResponse(err);
+    return NextResponse.json({ error }, { status });
   }
 }
