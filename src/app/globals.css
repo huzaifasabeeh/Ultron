@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --ultron-bg: #000000;
+  --ultron-red: #ff3046;
+  --ultron-cyan: #00e5ff;
+}
+
+html,
+body {
+  background-color: #000000;
+  color: #f4f4f5;
+  min-height: 100%;
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont,
+    sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-image:
+    radial-gradient(
+      circle at 50% 24%,
+      rgba(255, 48, 70, 0.14),
+      transparent 48%
+    ),
+    radial-gradient(
+      circle at 80% 10%,
+      rgba(0, 229, 255, 0.08),
+      transparent 35%
+    ),
+    radial-gradient(
+      circle at 20% 80%,
+      rgba(0, 229, 255, 0.05),
+      transparent 40%
+    );
+  background-attachment: fixed;
+}
+
+/* Subtle futuristic scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #050507;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 48, 70, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 229, 255, 0.55);
+}
